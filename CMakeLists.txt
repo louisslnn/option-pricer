@@ -8,7 +8,11 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 add_executable(option_pricer apps/main.cpp)
 
-add_library(optpricer STATIC src/version.cpp)
+add_library(optpricer STATIC 
+    src/version.cpp
+    src/normal.cpp
+)
+
 target_include_directories(optpricer PUBLIC include)
 target_link_libraries(option_pricer PRIVATE optpricer)
 

@@ -1,6 +1,6 @@
 # Option Pricer
 
-A C++17 library for pricing European and American options, with Python bindings so the pricing engine can be called directly from Python and NumPy. It is a learning project focused on derivatives pricing and numerical methods: it implements the same products three ways (closed form, Monte Carlo simulation and finite differences) and validates each method against the others and against QuantLib. **Status: Phase 0.** The project skeleton is in place (CMake build, library and executable targets, compiler warnings enabled), and no pricing functionality is implemented yet.
+A C++17 library for pricing European options, plus American puts via finite differences, with Python bindings so the pricing engine can be called directly from Python and NumPy. It is a learning project focused on derivatives pricing and numerical methods: it implements the same products three ways (closed form, Monte Carlo simulation and finite differences) and validates each method against the others and against QuantLib. **Status: Phase 0.** The project skeleton is in place (CMake build, library and executable targets, compiler warnings enabled), and no pricing functionality is implemented yet.
 
 ## Planned features
 
