@@ -1,14 +1,14 @@
 #include <iostream>
 #include <optpricer/version.hpp>
 #include <optpricer/normal.hpp>
+#include <optpricer/black_scholes.hpp>
 
 int main() {
-    std::cout << "optpricer v" << optpricer::norm_cdf(0) << '\n';
 
-    std::cout << "PDF(0): " << optpricer::norm_pdf(0) << '\n';
-    std::cout << "CDF(0): " << optpricer::norm_cdf(0) << '\n';
-    std::cout << "CDF(1.96): " << optpricer::norm_cdf(1.96) << '\n';
-    std::cout << "CDF(-1.96): " << optpricer::norm_cdf(-1.96) << '\n';
+    std::cout << "Call delta: " << optpricer::bs_call_delta(42, 40, 0.10, 0.20, 0.5) << '\n';
+    std::cout << "Put delta: " << optpricer::bs_put_delta(42, 40, 0.10, 0.20, 0.5) << '\n';
+    std::cout << "Gamma: " << optpricer::bs_gamma(42, 40, 0.10, 0.20, 0.5) << '\n';
+    std::cout << "Vega: " << optpricer::bs_vega(42, 40, 0.10, 0.20, 0.5) << '\n';
 
     return 0;
 }
