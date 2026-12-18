@@ -149,7 +149,7 @@ The same idea in the Greeks:
 ## 5. Design decisions
 
 - **Project layout:** public headers in `include/optpricer/` so users write `#include <optpricer/...>` (no name clashes, clear origin, separates the public interface from `src/`); implementation in `src/`; a thin demo in `apps/`; tests in `tests/`; bindings will go in `python/`.
-- **Library vs executable:** all pricing code is in a static library (`optpricer`). The demo app, the tests and the future Python module all link the same library; you cannot link against an executable, and each consumer has its own `main()`. STATIC because the library is small and has few consumers; the Python module will need position-independent code (Phase 3).
+- **Library vs executable:** all pricing code is in a static library (`optpricer`). The demo app, the tests and the Python module all link the same library; you cannot link against an executable, and each consumer has its own `main()`. STATIC because the library is small and has few consumers; it is compiled as position-independent code so it can be linked into the Python module (see Binding approach).
 - **Build:** target-based CMake only. Include directory is PUBLIC (the library and its users both need it); links are PRIVATE; warning flags (`-Wall -Wextra -Wpedantic`, `/W4` on MSVC) are PRIVATE so they never apply to third-party code like Catch2. `CMAKE_CXX_EXTENSIONS OFF` for strict C++17. `compile_commands.json` exported for the editor.
 - **Invalid input handling:** `validate_inputs` throws `std::invalid_argument` if S ≤ 0, K ≤ 0, σ ≤ 0 or T ≤ 0. Chosen over returning NaN because bad inputs are a bug in the caller and should fail loudly at the source, not propagate silently through a risk report. It is called from `d1`, which every pricing function goes through, so all of them are covered from one place. **r is not validated:** negative rates are real (EUR and JPY rates were below zero for years) and the formulas handle them. **Possible improvement:** at T = 0 the value is well defined (the payoff), so the pricer could return intrinsic value instead of throwing.
 - **Units and conventions:** `double` everywhere (prices are not integers, and integer division silently breaks ln(S/K)); r continuously compounded and annualized; σ annualized; T in years; Greeks in mathematical units (see §3).
@@ -159,7 +159,12 @@ The same idea in the Greeks:
   - Exact identities (put-call parity, Δ_call − Δ_put = 1, vega = ΓS²σT, the PDE) only suffer rounding error: 1e-10 absolute or 1e-12 relative.
   - Finite-difference checks: the step h is a trade-off. Too large and the O(h²) truncation error dominates (this broke the gamma and vega checks for short-dated, low-vol options at first); too small and rounding error, which grows like ε/h (or ε/h² for a second difference), dominates. I use h relative to S (1e-4·S for first differences, 1e-3·S for the second difference), h = 1e-5 for σ, r and T.
   - Bounds are closed intervals: deep ITM, delta rounds to exactly 1.0 in double, so a strict Δ < 1 check fails for the wrong reason.
-- **Binding approach:** to decide in Phase 3 (pybind11 + scikit-build-core).
+- **Binding approach:** pybind11 for the C++/Python glue and scikit-build-core as the build backend, so `pip install .` runs CMake and produces a normal wheel. Alternatives: ctypes or cffi (no C++ support, manual type conversion), Cython (a third language to maintain), nanobind (lighter and faster to compile, but pybind11 is the most widely used and documented).
+  - **`py::vectorize`:** every scalar C++ function is wrapped so it also accepts NumPy arrays with broadcasting, and the loop over elements runs in C++. One C++ function serves both scalar and array use, with no Python loop.
+  - **Position-independent code:** the Python module is a shared library, so the static `optpricer` library linked into it must be compiled with `POSITION_INDEPENDENT_CODE ON`.
+  - **Module layout:** the compiled module is `optpricer._core`; the package `optpricer/__init__.py` re-exports it. This leaves room for pure-Python helpers later without touching the C++.
+  - **Errors:** pybind11 translates `std::invalid_argument` into `ValueError` automatically, so the input-validation decision carries over to Python for free.
+  - **Build switches:** when pip builds the package (`SKBUILD` is set), CMake skips Catch2 and the demo app; the C++ tests are built only for normal CMake builds.
 
 ---
 
@@ -179,7 +184,12 @@ Black-Scholes engine vs Hull's worked examples (all tests pass):
 
 Put-call parity on the first example: C − P = 3.95082 and S − Ke^{−rT} = 3.95082.
 
-Test suite: 28 tests (reference values, parity, no-arbitrage bounds, monotonicity, finite-difference checks on all five Greeks, PDE consistency, normal-distribution tails, invalid inputs).
+C++ test suite: 28 tests (reference values, parity, no-arbitrage bounds, monotonicity, finite-difference checks on all five Greeks, PDE consistency, normal-distribution tails, invalid inputs).
+
+Python bindings (59 pytest tests):
+- **vs SciPy:** all ten functions (prices and Greeks) on 2,000 random inputs (S, K in [50, 150], r in [−1%, 8%], σ in [5%, 80%], T in [0.05, 5] years) agree to a relative tolerance of 1e-10. `norm_cdf` matches SciPy down to x = −10 (N(−10) ≈ 7.6e-24) with relative tolerance 1e-12.
+- **vs QuantLib** (`AnalyticEuropeanEngine`, flat continuous rate, Actual/365 Fixed): price, delta, gamma, vega, rho and theta for calls and puts, on six cases including a negative rate and a 5-year maturity, agree within **1e-8**. QuantLib uses the same units: vega and rho per 1.00, theta per year.
+- **Vectorization:** a 1,000-strike grid in one call gives exactly the same numbers as a Python loop; a strike × maturity surface works through NumPy broadcasting.
 
 ---
 
@@ -212,6 +222,15 @@ Against Hull's printed values, against finite-difference "bump and reprice" esti
 **What does "undefined reference/undefined symbol" mean?**
 A linker error: a function was declared (so the call compiled) but its definition was never linked in, usually because its .cpp file is not part of the target.
 
+**How did you expose a C++ library to Python, and why is it fast with NumPy arrays?**
+pybind11 bindings built with scikit-build-core. Each function is wrapped with `py::vectorize`, so an array of strikes crosses the C++/Python boundary once and the loop runs in compiled code, instead of calling into C++ once per element from a Python loop.
+
+**What is position-independent code and why did you need it?**
+Machine code that works wherever it is loaded in memory. A shared library (like a Python extension module) can be loaded at any address, so all code inside it, including the static library linked into it, must be compiled as PIC.
+
+**How do you know your pricer is right?**
+Three independent references: Hull's textbook values, an independent SciPy implementation (1e-10), and QuantLib (1e-8), on top of mathematical identities (parity, the PDE) and finite-difference checks of every Greek.
+
 **PUBLIC vs PRIVATE in `target_include_directories`?**
 PRIVATE: only used when compiling this target. PUBLIC: used for this target and passed on to every target that links it. INTERFACE: only for consumers.
 
@@ -226,3 +245,4 @@ PRIVATE: only used when compiling this target. PUBLIC: used for this target and 
 - **2026-12-13:** Coded N(x) and φ(x), the call and put prices (matched Hull: 4.76 / 0.81), delta, gamma and vega. Set up Catch2. Learned the finite-difference step-size trade-off when the first versions of two tests failed.
 - **2026-12-14:** Derived and coded rho and theta. Build failures traced to iCloud syncing the Desktop; moved the repo to `~/dev`. 27/27 tests.
 - **2026-12-15:** Input validation (`std::invalid_argument`), 28/28 tests. **Phase 2 complete.**
+- **2026-12-18:** Python bindings with pybind11 + scikit-build-core; every function NumPy-vectorized with `py::vectorize`. 59 pytest tests: matches SciPy (1e-10) and QuantLib (1e-8). **Phase 3 complete.**
