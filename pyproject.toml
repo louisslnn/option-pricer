@@ -1,0 +1,23 @@
+[build-system]
+requires = ["scikit-build-core>=0.10", "pybind11>=2.12"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "optpricer"
+version = "0.1.0"
+description = "Option pricing library in C++17 with Python bindings"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.9"
+dependencies = ["numpy"]
+
+[project.optional-dependencies]
+test = ["pytest", "scipy", "QuantLib"]
+
+[tool.scikit-build]
+minimum-version = "0.10"
+wheel.packages = ["python/optpricer"]
+build-dir = "build/{wheel_tag}"
+
+[tool.pytest.ini_options]
+testpaths = ["tests/python"]
