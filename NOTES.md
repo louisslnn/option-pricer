@@ -139,16 +139,55 @@ The same idea in the Greeks:
 - Put rho as −TKe^{−rT}N(−d₂) and put price with N(−d₁), N(−d₂) for the same reason.
 
 ### 4.2 Monte Carlo
-<!-- Phase 4. Estimator, confidence interval, 1/√N convergence, RNG choice, antithetic and control variates and why they reduce variance. -->
+
+**Estimator.** A European payoff depends only on S_T, which under the risk-neutral measure has the exact solution from §2.1 with μ replaced by r:
+$$S_T^{(i)} = S_0\exp\!\left(\left(r - \tfrac12\sigma^2\right)T + \sigma\sqrt{T}Z_i\right), \qquad Y_i = e^{-rT}\,\text{payoff}(S_T^{(i)})$$
+No time-stepping is needed (and so no discretisation bias). The price estimate is the sample mean Ȳ.
+
+**Error.** By the central limit theorem, Ȳ is approximately normal with standard error SE = s/√N (s = sample standard deviation of the Yᵢ); 95% confidence interval Ȳ ± 1.96·SE. The error shrinks like **1/√N whatever the dimension**: 4x more paths only halves it. Variance reduction lowers the constant s, not the rate.
+
+**Implementation details.**
+- Running sums of Y and Y² instead of storing all payoffs (constant memory). The variance s² = (ΣY² − NȲ²)/(N − 1) subtracts two large numbers, so it is clamped at 0 before the square root; Welford's algorithm would avoid the cancellation altogether.
+- RNG: `std::mt19937_64` seeded by the caller (reproducible), `std::normal_distribution`. Caveat: the standard does not specify the algorithm behind `normal_distribution`, so the same seed gives different numbers on libc++ (macOS) and libstdc++ (Linux). Tests are therefore statistical ("within 4 SE of the closed form"), never hard-coded MC values.
+
+**Antithetic variates.** Pair each Z with −Z and use the pair average as one sample:
+$$\text{Var}\!\left(\tfrac{Y^+ + Y^-}{2}\right) = \tfrac12\left(\text{Var}(Y) + \text{Cov}(Y^+, Y^-)\right)$$
+For a payoff monotone in Z (calls, puts), Y(Z) and Y(−Z) are negatively correlated, so this beats two independent paths. Pitfall: the standard error must be computed from the N/2 pair averages (the independent samples), not from the N correlated payoffs.
+
+**Control variates.** Use X = e^{−rT}S_T, whose expectation is known exactly (E[X] = S₀ under Q):
+$$Y_{cv} = Y - b\,(X - S_0), \qquad b^* = \frac{\text{Cov}(Y, X)}{\text{Var}(X)}, \qquad \text{Var}(Y_{cv}) = (1 - \rho^2)\,\text{Var}(Y)$$
+b* is the slope of a regression of Y on X, estimated from the same paths (bias O(1/N), negligible). The gain depends on ρ = Corr(Y, X): huge deep in the money (the call is almost S_T − K, linear in the control), small out of the money (most payoffs are zero). Combined with antithetics the two complement each other: antithetics cancel the odd part of the payoff in Z, the control removes the linear part.
 
 ### 4.3 Finite differences
-<!-- Phase 5. Grid, boundary conditions, explicit-scheme stability condition, Crank-Nicolson, American early exercise. -->
+
+**Grid.** Prices S_j = jΔS, j = 0..M, up to S_max = max(S, K)·e^{4σ√T} (4 standard deviations of ln S_T: far enough that the boundary values below are accurate). ΔS is chosen so the spot is exactly a node (no interpolation). Time runs backwards in τ = T − t, from the payoff at τ = 0 to today, in N steps of Δτ = T/N.
+
+**Discretisation.** In τ the PDE is V_τ = ½σ²S²V_SS + rSV_S − rV. Central differences at node j give, with S_j = jΔS,
+$$(LV)_j = a_j V_{j-1} + b_j V_j + c_j V_{j+1}, \quad a_j = \tfrac12\Delta\tau(\sigma^2j^2 - rj),\; b_j = -\Delta\tau(\sigma^2j^2 + r),\; c_j = \tfrac12\Delta\tau(\sigma^2j^2 + rj)$$
+and one time step of the θ-scheme is
+$$(I - \theta L)\,V^{n+1} = (I + (1 - \theta)L)\,V^n$$
+
+| Scheme | θ | Cost per step | Stability | Order (time, space) |
+|---|---|---|---|---|
+| Explicit | 0 | O(M), no solve | only if Δτ ≤ 1/(σ²M² + r) | (1, 2) |
+| Implicit | 1 | tridiagonal solve, O(M) | unconditional | (1, 2) |
+| Crank-Nicolson | ½ | tridiagonal solve, O(M) | unconditional | (2, 2) |
+
+- **Explicit stability:** the condition comes from the top node j = M (largest diffusion coefficient). Doubling M forces 4x more time steps. Below the threshold, errors are amplified at every step and the solution explodes (the test sees about −5·10³⁹ with half the required steps).
+- **Thomas algorithm:** Gaussian elimination specialised to tridiagonal matrices, O(M) per step instead of O(M³).
+- **Rannacher smoothing:** pure Crank-Nicolson is only marginally damped for high-frequency modes, and the payoff's kink at K excites them, producing oscillations (mostly in gamma). The first two steps are implicit, which damps them without losing second order overall.
+
+**Boundary conditions.** Call: V = 0 at S = 0, V = S_max − Ke^{−rτ} at S_max. Put: V = Ke^{−rτ} at S = 0 (exactly K for an American put, which is exercised there), V = 0 at S_max.
+
+**American exercise.** After each step, V_j = max(V_j, payoff_j): wherever exercising is worth more than continuing, the holder exercises. This projection is simple and robust but only first-order accurate in time near the early-exercise boundary; PSOR (projected SOR) solves the linear complementarity problem exactly at each step. The boundary itself is where V first equals the payoff (S ≈ 69 for K = 100, r = 5%, σ = 30%, T = 1).
+
+**Greeks from the grid.** Delta and gamma are central differences around the spot node, so they come for free with the price, including for American options, which have no closed form.
 
 ---
 
 ## 5. Design decisions
 
-- **Project layout:** public headers in `include/optpricer/` so users write `#include <optpricer/...>` (no name clashes, clear origin, separates the public interface from `src/`); implementation in `src/`; a thin demo in `apps/`; tests in `tests/`; bindings will go in `python/`.
+- **Project layout:** public headers in `include/optpricer/` so users write `#include <optpricer/...>` (no name clashes, clear origin, separates the public interface from `src/`); implementation in `src/`; a thin demo in `apps/`; tests in `tests/`; bindings, examples and benchmarks in `python/`.
 - **Library vs executable:** all pricing code is in a static library (`optpricer`). The demo app, the tests and the Python module all link the same library; you cannot link against an executable, and each consumer has its own `main()`. STATIC because the library is small and has few consumers; it is compiled as position-independent code so it can be linked into the Python module (see Binding approach).
 - **Build:** target-based CMake only. Include directory is PUBLIC (the library and its users both need it); links are PRIVATE; warning flags (`-Wall -Wextra -Wpedantic`, `/W4` on MSVC) are PRIVATE so they never apply to third-party code like Catch2. `CMAKE_CXX_EXTENSIONS OFF` for strict C++17. `compile_commands.json` exported for the editor.
 - **Invalid input handling:** `validate_inputs` throws `std::invalid_argument` if S ≤ 0, K ≤ 0, σ ≤ 0 or T ≤ 0. Chosen over returning NaN because bad inputs are a bug in the caller and should fail loudly at the source, not propagate silently through a risk report. It is called from `d1`, which every pricing function goes through, so all of them are covered from one place. **r is not validated:** negative rates are real (EUR and JPY rates were below zero for years) and the formulas handle them. **Possible improvement:** at T = 0 the value is well defined (the payoff), so the pricer could return intrinsic value instead of throwing.
@@ -165,6 +204,16 @@ The same idea in the Greeks:
   - **Module layout:** the compiled module is `optpricer._core`; the package `optpricer/__init__.py` re-exports it. This leaves room for pure-Python helpers later without touching the C++.
   - **Errors:** pybind11 translates `std::invalid_argument` into `ValueError` automatically, so the input-validation decision carries over to Python for free.
   - **Build switches:** when pip builds the package (`SKBUILD` is set), CMake skips Catch2 and the demo app; the C++ tests are built only for normal CMake builds.
+  - **Enums and result structs** (`OptionType`, `VarianceReduction`, `ExerciseStyle`, `FdScheme`, `McResult`, `FdResult`) are exposed with `py::enum_` and read-only `py::class_`. `None` is a reserved word in Python, so `VarianceReduction::None` is exposed as `VarianceReduction.Plain`.
+  - **GIL:** the Monte Carlo and finite-difference bindings release Python's global interpreter lock (`py::gil_scoped_release`) while computing, so other Python threads can run in parallel.
+- **Monte Carlo API:** one function, `mc_european_price`, with the method chosen by an `enum class VarianceReduction` parameter that defaults to `None` (default arguments go in the header only, so existing callers did not change). It returns a struct with the price and its standard error, because an MC price without an error bar cannot be interpreted. `n_paths` always means the number of payoff evaluations, so methods are compared at equal cost. `OptionType` lives in its own header because both Monte Carlo and finite differences use it.
+- **Finite-difference API:** one θ-scheme implementation serves explicit, implicit and Crank-Nicolson; the result struct includes the grid delta and gamma. `fd_explicit_min_time_steps` exposes the stability condition so callers (and tests) can choose a stable explicit grid.
+- **Continuous integration (GitHub Actions):** on every push and pull request,
+  - C++ build and Catch2 tests on Linux (GCC), macOS (Apple Clang) and Windows (MSVC), since each compiler catches different non-portable code (example: a test file used `std::max` without `#include <algorithm>`; it compiled on GCC and Clang only because another header included it indirectly, and could have failed on MSVC);
+  - the same tests in Debug under AddressSanitizer and UndefinedBehaviorSanitizer (out-of-bounds, use-after-free, signed overflow), clean today;
+  - the Python package installed with pip and tested with pytest on Python 3.10 and 3.13, on Linux and macOS.
+  Monte Carlo tests use fixed seeds and 4-standard-error bands, so CI is deterministic on each platform.
+- **Benchmark methodology:** same algorithm and same numbers in each implementation (checked before timing), best of several runs (`time.perf_counter`), Release build (scikit-build-core's default). Benchmarks are not run in CI: shared CI machines give noisy timings.
 
 ---
 
@@ -184,12 +233,59 @@ Black-Scholes engine vs Hull's worked examples (all tests pass):
 
 Put-call parity on the first example: C − P = 3.95082 and S − Ke^{−rT} = 3.95082.
 
-C++ test suite: 28 tests (reference values, parity, no-arbitrage bounds, monotonicity, finite-difference checks on all five Greeks, PDE consistency, normal-distribution tails, invalid inputs).
+C++ test suite: 55 tests (Black-Scholes reference values, parity, no-arbitrage bounds, monotonicity, finite-difference checks on all five Greeks, PDE consistency, normal-distribution tails, invalid inputs; Monte Carlo convergence and variance reduction; finite-difference convergence order, stability and American-option properties). Clean under AddressSanitizer and UBSan.
 
-Python bindings (59 pytest tests):
+Python bindings (79 pytest tests):
 - **vs SciPy:** all ten functions (prices and Greeks) on 2,000 random inputs (S, K in [50, 150], r in [−1%, 8%], σ in [5%, 80%], T in [0.05, 5] years) agree to a relative tolerance of 1e-10. `norm_cdf` matches SciPy down to x = −10 (N(−10) ≈ 7.6e-24) with relative tolerance 1e-12.
 - **vs QuantLib** (`AnalyticEuropeanEngine`, flat continuous rate, Actual/365 Fixed): price, delta, gamma, vega, rho and theta for calls and puts, on six cases including a negative rate and a 5-year maturity, agree within **1e-8**. QuantLib uses the same units: vega and rho per 1.00, theta per year.
 - **Vectorization:** a 1,000-strike grid in one call gives exactly the same numbers as a Python loop; a strike × maturity surface works through NumPy broadcasting.
+
+**Monte Carlo** (`docs/mc_convergence.png`): all four methods converge at the 1/√N rate, and the reported standard errors match the actual RMS errors against the closed form over 20 seeds. Variance-reduction factor (SE_plain / SE_method)² at equal cost, 100,000 paths, calls (seed 42; exact values vary slightly by platform):
+
+| Case | Antithetic | Control variate | Both |
+|---|---|---|---|
+| OTM (S=80, K=100, r=5%, σ=20%, T=1) | 1.1x | 2.0x | 30x |
+| ATM (S=K=100) | 2.0x | 7.0x | 29x |
+| ITM (S=120, K=100) | 6.8x | 40x | 520x |
+| Hull (S=42, K=40, r=10%, T=0.5) | 4.2x | 13x | 153x |
+
+Accounting for cost (antithetic paths reuse one normal draw, so they are cheaper), the combined method is about 40x more efficient than plain MC at the money.
+
+**Finite differences** (`docs/fd_convergence.png`): ATM European call (σ=20%, T=1), error vs Black-Scholes:
+
+| M = N | 100 | 200 | 400 | 800 |
+|---|---|---|---|---|
+| Crank-Nicolson | 1.2e-2 | 3.1e-3 | 7.7e-4 | 1.9e-4 |
+| Implicit | 2.3e-2 | 8.3e-3 | 3.4e-3 | 1.5e-3 |
+
+Crank-Nicolson divides the error by 4 each time the grid doubles (second order). Explicit reaches similar accuracy only with N = 401, 1,601, 6,401 and 25,601 time steps, the minimum for stability.
+
+American put, optpricer (Crank-Nicolson, 800 x 800) vs QuantLib (`FdBlackScholesVanillaEngine`, 2000 x 2000):
+
+| S | K | r | σ | T | European (BS) | optpricer American | QuantLib American | Difference |
+|---|---|---|---|---|---|---|---|---|
+| 50 | 50 | 10% | 40% | 5 months | 4.0752 | 4.2828 | 4.2831 | −3.8e−4 |
+| 100 | 100 | 5% | 20% | 1 year | 5.5735 | 6.0893 | 6.0901 | −7.3e−4 |
+| 90 | 100 | 5% | 30% | 1 year | 13.7840 | 14.7049 | 14.7059 | −9.6e−4 |
+| 110 | 100 | 3% | 25% | 2 years | 7.7557 | 8.1493 | 8.1500 | −7.2e−4 |
+| 40 | 50 | 6% | 20% | 6 months | 8.7705 | 10.0000 | 10.0000 | 0 |
+
+The first row is Hull's American put example: early-exercise premium ≈ 0.21. The remaining gap (< 1e-3) comes from the projection method. American call = European call on the same grid (no early exercise without dividends, Merton).
+
+**Benchmarks** (`docs/benchmark.png`, Linux x86-64, Python 3.13, NumPy 2.5; rerun `python/benchmarks/benchmark.py` on your machine):
+
+| Workload | optpricer (C++) | Alternative | C++ speed-up |
+|---|---|---|---|
+| Black-Scholes, 100,000 options | 4.9 ms | pure-Python loop: 81 ms | 17x |
+| Black-Scholes, 1,000,000 options | 59 ms | NumPy + SciPy: 40 ms | 0.7x |
+| Monte Carlo, 1,000,000 paths | 29 ms | NumPy: 15 ms | 0.5x |
+| Finite differences, 200 x 200 | 0.36 ms | NumPy + SciPy: 6.0 ms | 16x |
+| Finite differences, 800 x 800 | 5.8 ms | NumPy + SciPy: 37 ms | 6x |
+
+Interpretation:
+- **Fully vectorizable work (closed form on arrays, one-step MC):** NumPy already runs compiled loops, and its `log`/`exp` are SIMD-vectorized while `std::log`/`std::exp` are called one value at a time. `py::vectorize` adds per-element overhead and my d₁ is recomputed inside d₂; a tight hand-written loop measured about equal to NumPy, not faster. NumPy's normal generator (ziggurat) is also faster than `std::normal_distribution`. C++'s advantage here would come from threads, not from the language.
+- **Sequential work (FD time stepping):** each step depends on the previous one, so NumPy pays Python's per-step overhead (array allocation, function calls). C++ wins by 4x to 27x, most on small grids where the overhead dominates.
+- Against plain Python loops, C++ is 13x to 20x faster.
 
 ---
 
@@ -231,6 +327,30 @@ Machine code that works wherever it is loaded in memory. A shared library (like 
 **How do you know your pricer is right?**
 Three independent references: Hull's textbook values, an independent SciPy implementation (1e-10), and QuantLib (1e-8), on top of mathematical identities (parity, the PDE) and finite-difference checks of every Greek.
 
+**What is the convergence rate of Monte Carlo, and how do you speed it up?**
+The error decreases like 1/√N regardless of dimension. You cannot change the rate with plain sampling, only the constant: variance reduction (antithetic variates, control variates, importance sampling). My combined antithetic + control-variate estimator gives 30x to 500x less variance at equal cost on European calls. (Quasi-Monte Carlo with low-discrepancy sequences can improve the rate itself towards ~1/N for smooth problems.)
+
+**How do you compute the standard error with antithetic variates?**
+From the pair averages: they are the independent samples. Treating the 2N payoffs as independent understates the error, because each pair is correlated by construction.
+
+**Why does a control variate work, and what makes a good one?**
+Y − b(X − E[X]) has the same mean as Y for any b, and with b = Cov(Y,X)/Var(X) its variance is (1 − ρ²)Var(Y). A good control is cheap, has a known expectation and is highly correlated with the payoff: the discounted terminal price for vanilla options, or a geometric Asian option (closed form) for an arithmetic Asian.
+
+**Explicit vs implicit vs Crank-Nicolson?**
+Explicit is cheap per step but only stable if Δt ≤ 1/(σ²M² + r), so refining the price grid forces quadratically more time steps. Implicit and Crank-Nicolson solve a tridiagonal system per step (Thomas algorithm, O(M)) and are unconditionally stable; Crank-Nicolson is second order in time, implicit first. Crank-Nicolson can oscillate near the payoff kink, hence a few implicit (Rannacher) steps at the start.
+
+**How do you price an American option on a grid?**
+Step backwards in time as for a European option, but after each step replace the value by max(continuation value, exercise value). The early-exercise boundary is where the two meet. More accurate: PSOR, which solves the resulting linear complementarity problem at each step.
+
+**Should you ever exercise an American call early?**
+Not on a non-dividend-paying stock: the call is worth at least S − Ke^{−rT} > S − K, so selling it beats exercising (Merton). With dividends, early exercise just before an ex-dividend date can be optimal. For puts, early exercise is optimal when deep enough in the money: receiving K now and earning interest beats waiting.
+
+**Is C++ always faster than NumPy?**
+No. For fully vectorizable work NumPy is already compiled, SIMD-optimized C, and my benchmark shows it slightly faster than my C++ for the closed form and one-step Monte Carlo. C++ wins clearly for sequential algorithms (6x to 27x on finite-difference time stepping) and against Python loops (13x to 20x). Measuring before claiming is the point.
+
+**What does your CI check?**
+Build and tests on GCC, Clang and MSVC; the same tests under AddressSanitizer and UBSan; the Python package on two Python versions and two OSes. Every push.
+
 **PUBLIC vs PRIVATE in `target_include_directories`?**
 PRIVATE: only used when compiling this target. PUBLIC: used for this target and passed on to every target that links it. INTERFACE: only for consumers.
 
@@ -246,3 +366,5 @@ PRIVATE: only used when compiling this target. PUBLIC: used for this target and 
 - **2026-12-14:** Derived and coded rho and theta. Build failures traced to iCloud syncing the Desktop; moved the repo to `~/dev`. 27/27 tests.
 - **2026-12-15:** Input validation (`std::invalid_argument`), 28/28 tests. **Phase 2 complete.**
 - **2026-12-18:** Python bindings with pybind11 + scikit-build-core; every function NumPy-vectorized with `py::vectorize`. 59 pytest tests: matches SciPy (1e-10) and QuantLib (1e-8). **Phase 3 complete.**
+- **2026-12-19:** Monte Carlo pricer: exact GBM sampling, standard errors, antithetic and control variates (up to ~500x variance reduction at equal cost). Python bindings for MC; convergence plot shows the 1/√N rate. **Phase 4 complete.**
+- **2026-12-20:** Finite-difference PDE solver (explicit, implicit, Crank-Nicolson with Rannacher start, Thomas algorithm), American options by projection; Crank-Nicolson converges at second order; American put matches QuantLib to 1e-3. **Phase 5 complete.** GitHub Actions CI (3 OSes, sanitizers, Python), benchmarks vs NumPy (C++ wins on sequential FD, NumPy matches or beats it on fully vectorized work). **Phase 6 complete.**

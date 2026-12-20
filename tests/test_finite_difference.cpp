@@ -1,6 +1,7 @@
 // Unit tests for the finite-difference PDE pricer (src/finite_difference.cpp).
 // For European options the closed form is the ground truth; for American options there is
 // no closed form, so the tests check the properties any correct price must have.
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 
