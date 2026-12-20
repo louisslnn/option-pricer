@@ -20,6 +20,7 @@ add_library(optpricer STATIC
     src/normal.cpp
     src/black_scholes.cpp
     src/monte_carlo.cpp
+    src/finite_difference.cpp
 )
 target_include_directories(optpricer PUBLIC include)
 # The Python module is a shared library, so the static library linked into it
@@ -49,7 +50,8 @@ if(OPTPRICER_BUILD_TESTS)
         tests/test_normal.cpp
         tests/test_black_scholes.cpp
         tests/test_greeks.cpp
-        tests/test_monte_carlo.cpp
+    tests/test_monte_carlo.cpp
+    tests/test_finite_difference.cpp
     )
     target_link_libraries(optpricer_tests PRIVATE optpricer Catch2::Catch2WithMain)
 

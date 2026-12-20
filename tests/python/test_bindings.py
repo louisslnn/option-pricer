@@ -277,3 +277,64 @@ def test_mc_invalid_inputs_raise_value_error():
         optpricer.mc_european_price(100.0, 100.0, 0.05, -0.2, 1.0, optpricer.OptionType.Call, 1000, 1)
     with pytest.raises(ValueError):
         optpricer.mc_european_price(100.0, 100.0, 0.05, 0.2, 1.0, optpricer.OptionType.Call, 1, 1)
+
+
+# ---------------------------------------------------------------------------
+# Finite-difference bindings
+# ---------------------------------------------------------------------------
+
+def test_fd_european_matches_closed_form():
+    res = optpricer.fd_price(42.0, 40.0, 0.10, 0.20, 0.5, optpricer.OptionType.Call)  # defaults: European, CN, 400 x 400
+    assert isinstance(res, optpricer.FdResult)
+    assert res.price == pytest.approx(optpricer.bs_call_price(42.0, 40.0, 0.10, 0.20, 0.5), abs=5e-3)
+    assert res.delta == pytest.approx(optpricer.bs_call_delta(42.0, 40.0, 0.10, 0.20, 0.5), abs=5e-4)
+    assert res.gamma == pytest.approx(optpricer.bs_gamma(42.0, 40.0, 0.10, 0.20, 0.5), abs=1e-4)
+
+
+def test_fd_explicit_stability_helper():
+    n_min = optpricer.fd_explicit_min_time_steps(100.0, 100.0, 0.05, 0.2, 1.0, 100)
+    stable = optpricer.fd_price(100.0, 100.0, 0.05, 0.2, 1.0, optpricer.OptionType.Call,
+                                optpricer.ExerciseStyle.European, optpricer.FdScheme.Explicit, 100, n_min)
+    unstable = optpricer.fd_price(100.0, 100.0, 0.05, 0.2, 1.0, optpricer.OptionType.Call,
+                                  optpricer.ExerciseStyle.European, optpricer.FdScheme.Explicit, 100, n_min // 2)
+    assert stable.price == pytest.approx(optpricer.bs_call_price(100.0, 100.0, 0.05, 0.2, 1.0), abs=0.05)
+    assert not (math.isfinite(unstable.price) and abs(unstable.price) < 1e6)
+
+
+def test_fd_invalid_inputs_raise_value_error():
+    with pytest.raises(ValueError):
+        optpricer.fd_price(100.0, 100.0, 0.05, 0.2, 1.0, optpricer.OptionType.Put, n_space=2)
+
+
+def _quantlib_american_put(S, K, r, sigma, days):
+    ql = pytest.importorskip("QuantLib")
+    today = ql.Date(15, ql.January, 2026)
+    ql.Settings.instance().evaluationDate = today
+    dc = ql.Actual365Fixed()
+    process = ql.BlackScholesMertonProcess(
+        ql.QuoteHandle(ql.SimpleQuote(S)),
+        ql.YieldTermStructureHandle(ql.FlatForward(today, 0.0, dc, ql.Continuous)),
+        ql.YieldTermStructureHandle(ql.FlatForward(today, r, dc, ql.Continuous)),
+        ql.BlackVolTermStructureHandle(ql.BlackConstantVol(today, ql.NullCalendar(), sigma, dc)),
+    )
+    option = ql.VanillaOption(ql.PlainVanillaPayoff(ql.Option.Put, K), ql.AmericanExercise(today, today + days))
+    # QuantLib's own finite-difference engine on a fine 2000 x 2000 grid as the reference.
+    option.setPricingEngine(ql.FdBlackScholesVanillaEngine(process, 2000, 2000))
+    return option.NPV()
+
+
+# Phase 5 checkpoint: the American put agrees with QuantLib. Tolerance 3e-3: our 800 x 800
+# grid applies the early-exercise constraint by projection after each time step, which is
+# first-order accurate in time; the measured differences are ~1e-3.
+@pytest.mark.parametrize("S, K, r, sigma, days", [
+    (50.0, 50.0, 0.10, 0.40, 152),    # Hull's American put example (5 months)
+    (100.0, 100.0, 0.05, 0.20, 365),
+    (90.0, 100.0, 0.05, 0.30, 365),
+    (110.0, 100.0, 0.03, 0.25, 730),
+    (40.0, 50.0, 0.06, 0.20, 182),    # deep ITM: exercise immediately, value = K - S
+])
+def test_fd_american_put_matches_quantlib(S, K, r, sigma, days):
+    T = days / 365.0
+    mine = optpricer.fd_price(S, K, r, sigma, T, optpricer.OptionType.Put,
+                              optpricer.ExerciseStyle.American, optpricer.FdScheme.CrankNicolson, 800, 800).price
+    assert mine == pytest.approx(_quantlib_american_put(S, K, r, sigma, days), abs=3e-3)

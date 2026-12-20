@@ -3,9 +3,9 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace optpricer {
+#include <optpricer/option_type.hpp>
 
-enum class OptionType { Call, Put };
+namespace optpricer {
 
 enum class VarianceReduction { None, Antithetic, ControlVariate, AntitheticControlVariate };
 

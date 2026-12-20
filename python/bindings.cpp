@@ -4,6 +4,7 @@
 #include <optpricer/normal.hpp>
 #include <optpricer/black_scholes.hpp>
 #include <optpricer/monte_carlo.hpp>
+#include <optpricer/finite_difference.hpp>
 #include <optpricer/version.hpp>
 
 #include <string>
@@ -97,4 +98,38 @@ PYBIND11_MODULE(_core, m) {
           py::call_guard<py::gil_scoped_release>(),
           "European option price by Monte Carlo under Black-Scholes. "
           "Returns McResult(price, std_error).");
+
+    // ---- Finite differences ----
+    py::enum_<optpricer::ExerciseStyle>(m, "ExerciseStyle")
+        .value("European", optpricer::ExerciseStyle::European)
+        .value("American", optpricer::ExerciseStyle::American);
+
+    py::enum_<optpricer::FdScheme>(m, "FdScheme")
+        .value("Explicit", optpricer::FdScheme::Explicit)
+        .value("Implicit", optpricer::FdScheme::Implicit)
+        .value("CrankNicolson", optpricer::FdScheme::CrankNicolson);
+
+    py::class_<optpricer::FdResult>(m, "FdResult")
+        .def_readonly("price", &optpricer::FdResult::price)
+        .def_readonly("delta", &optpricer::FdResult::delta)
+        .def_readonly("gamma", &optpricer::FdResult::gamma)
+        .def("__repr__", [](const optpricer::FdResult& res) {
+            return "FdResult(price=" + std::to_string(res.price) +
+                   ", delta=" + std::to_string(res.delta) +
+                   ", gamma=" + std::to_string(res.gamma) + ")";
+        });
+
+    m.def("fd_price", &optpricer::fd_price,
+          py::arg("S"), py::arg("K"), py::arg("r"), py::arg("sigma"), py::arg("T"),
+          py::arg("option_type"),
+          py::arg("exercise") = optpricer::ExerciseStyle::European,
+          py::arg("scheme") = optpricer::FdScheme::CrankNicolson,
+          py::arg("n_space") = 400, py::arg("n_time") = 400,
+          py::call_guard<py::gil_scoped_release>(),
+          "Price (and grid delta and gamma) of a European or American option by solving the "
+          "Black-Scholes PDE with finite differences. Returns FdResult(price, delta, gamma).");
+
+    m.def("fd_explicit_min_time_steps", &optpricer::fd_explicit_min_time_steps,
+          py::arg("S"), py::arg("K"), py::arg("r"), py::arg("sigma"), py::arg("T"), py::arg("n_space"),
+          "Smallest number of time steps for which the explicit scheme is stable.");
 }
