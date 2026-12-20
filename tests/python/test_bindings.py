@@ -225,3 +225,55 @@ def test_matches_quantlib(option_type, S, K, r, sigma, days):
     # Phase 3 checkpoint: agreement with QuantLib to about 1e-8.
     for key in mine:
         assert mine[key] == pytest.approx(ql_vals[key], rel=1e-8, abs=1e-8), key
+
+
+# ---------------------------------------------------------------------------
+# Monte Carlo bindings
+# ---------------------------------------------------------------------------
+
+ALL_VR = [
+    optpricer.VarianceReduction.Plain,
+    optpricer.VarianceReduction.Antithetic,
+    optpricer.VarianceReduction.ControlVariate,
+    optpricer.VarianceReduction.AntitheticControlVariate,
+]
+
+
+def test_mc_enums_and_result_type_are_exposed():
+    assert optpricer.OptionType.Call != optpricer.OptionType.Put
+    assert len(ALL_VR) == 4
+    res = optpricer.mc_european_price(100.0, 100.0, 0.05, 0.2, 1.0, optpricer.OptionType.Call, 1000, 1)
+    assert isinstance(res, optpricer.McResult)
+    assert "McResult(price=" in repr(res)
+    with pytest.raises(AttributeError):
+        res.price = 1.0  # read-only
+
+
+def test_mc_default_is_plain():
+    args = (100.0, 100.0, 0.05, 0.2, 1.0, optpricer.OptionType.Call, 10000, 7)
+    implicit = optpricer.mc_european_price(*args)
+    explicit = optpricer.mc_european_price(*args, variance_reduction=optpricer.VarianceReduction.Plain)
+    assert implicit.price == explicit.price and implicit.std_error == explicit.std_error
+
+
+@pytest.mark.parametrize("vr", ALL_VR)
+@pytest.mark.parametrize("option_type", [optpricer.OptionType.Call, optpricer.OptionType.Put])
+def test_mc_matches_closed_form_within_4_se(vr, option_type):
+    S, K, r, sigma, T = 42.0, 40.0, 0.10, 0.20, 0.5
+    res = optpricer.mc_european_price(S, K, r, sigma, T, option_type, 200_000, 2026, vr)
+    exact = (optpricer.bs_call_price if option_type == optpricer.OptionType.Call else optpricer.bs_put_price)(S, K, r, sigma, T)
+    assert abs(res.price - exact) < 4.0 * res.std_error
+
+
+def test_mc_variance_reduction_ordering():
+    # Hull's in-the-money call: each method should beat the previous one at equal cost.
+    se = [optpricer.mc_european_price(42.0, 40.0, 0.10, 0.20, 0.5, optpricer.OptionType.Call, 100_000, 42, vr).std_error
+          for vr in ALL_VR]
+    assert se[0] > se[1] > se[2] > se[3]
+
+
+def test_mc_invalid_inputs_raise_value_error():
+    with pytest.raises(ValueError):
+        optpricer.mc_european_price(100.0, 100.0, 0.05, -0.2, 1.0, optpricer.OptionType.Call, 1000, 1)
+    with pytest.raises(ValueError):
+        optpricer.mc_european_price(100.0, 100.0, 0.05, 0.2, 1.0, optpricer.OptionType.Call, 1, 1)
